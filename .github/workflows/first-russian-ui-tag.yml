@@ -1,0 +1,98 @@
+name: Build the first Russian UI tag
+
+'on':
+  push:
+    branches:
+      - 'ci/tag-russian-ui-v1.3.3-ru.1'
+    paths:
+      - '.github/workflows/first-russian-ui-tag.yml'
+
+permissions:
+  contents: read
+
+# A tag created by GITHUB_TOKEN does not fire a second push workflow.
+# Run the tag-only build steps below on the same verified commit.
+env:
+  RELEASE_SHA: 'ec934594a71c55c1b76f0f9b0022d7d6469742fa'
+  RELEASE_TAG: 'v1.3.3-ru.1'
+
+jobs:
+  tag:
+    name: Create the tag after a successful JVM test run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validate branch head and green checks, then create the tag
+        shell: bash
+        run: |
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/feature/russian-ui" --jq .object.sha)"
+          test "$current" = "$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50127052729" --jq '.head_sha + ":" + .conclusion')" = "$RELEASE_SHA:success"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$RELEASE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_SHA"
+
+  release-apk:
+    needs: tag
+    name: Build unsigned release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_SHA }}
+
+      - name: Set up Java 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Check Android SDK
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:?Android SDK is missing}"
+          if [[ ! -f "$sdk/platforms/android-36.1/android.jar" || ! -x "$sdk/build-tools/36.0.0/aapt2" ]]; then
+            sdkmanager --sdk_root="$sdk" 'platforms;android-36.1' 'build-tools;36.0.0'
+          fi
+
+
+      - name: Confirm localization release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-ru\.[0-9]+$ ]]
+
+      - name: Run JVM tests
+        run: bash ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
+
+      - name: Assemble unsigned release APK
+        run: bash ./gradlew --no-daemon --console=plain -PlivesubUnsignedRelease=true :app:assembleRelease
+
+      - name: Verify the APK
+        shell: bash
+        run: |
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          tools="${ANDROID_HOME:?}/build-tools/36.0.0"
+          "$tools/aapt2" dump packagename "$apk" | grep -Fx 'io.github.rdilipkumar.livesub.fork'
+          mkdir -p dist
+          cp "$apk" "dist/LiveSub-${RELEASE_TAG}-unsigned.apk"
+          (cd dist && sha256sum ./*.apk > SHA256SUMS)
+          echo 'Unsigned release APK verified. Sign it with the fork release key before installing.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unsigned APK and checksum
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: livesub-russian-ui-release-unsigned
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
