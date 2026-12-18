@@ -1,0 +1,160 @@
+name: LiveSub ru.3 signed draft verification
+
+'on':
+  push:
+    branches:
+      - 'ci/verify-livesub-v1.3.3-ru.3'
+    paths:
+      - .github/workflows/verify-russian-release-ru3.yml
+
+permissions:
+  contents: read
+
+jobs:
+  release-apk:
+    name: Build, sign and attach APK to draft
+    if: github.repository == 'zibul444/LiveSub-Offline-Translator'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: v1.3.3-ru.3
+      RELEASE_SHA: 421c9612d5824d64e288ebba8589fb7718b3cdc1
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: '421c9612d5824d64e288ebba8589fb7718b3cdc1'
+          persist-credentials: false
+
+      - name: Confirm exact localization source
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Check Android SDK
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:?Android SDK is missing}"
+          if [[ ! -f "$sdk/platforms/android-36.1/android.jar" || ! -x "$sdk/build-tools/36.0.0/aapt2" ]]; then
+            sdkmanager --sdk_root="$sdk" 'platforms;android-36.1' 'build-tools;36.0.0'
+          fi
+
+
+      - name: Run JVM tests
+        run: bash ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
+
+      - name: Assemble unsigned release APK
+        run: bash ./gradlew --no-daemon --console=plain -PlivesubUnsignedRelease=true :app:assembleRelease
+
+      - name: Sign the APK
+        shell: bash
+        env:
+          SIGNING_STORE_B64: ${{ secrets.LIVESUB_FORK_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.LIVESUB_FORK_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${SIGNING_STORE_B64:?Missing signing keystore secret}"
+          : "${SIGNING_PASSWORD:?Missing signing password secret}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s' "$SIGNING_STORE_B64" | base64 --decode > "$tmp/signing.p12"
+          unset SIGNING_STORE_B64
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="${ANDROID_HOME:?}/build-tools/36.0.0"
+          mkdir -p dist
+          "$tools/zipalign" -P 16 -f 4 "$apk" "$tmp/aligned.apk"
+          "$tools/apksigner" sign --ks "$tmp/signing.p12" --ks-type PKCS12 \
+            --ks-key-alias upload --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD \
+            --out "dist/LiveSub-${RELEASE_TAG}.apk" "$tmp/aligned.apk"
+
+      - name: Verify signature, signer and application ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="dist/LiveSub-${RELEASE_TAG}.apk"
+          tools="${ANDROID_HOME:?}/build-tools/36.0.0"
+          unzip -tq "$apk"
+          "$tools/aapt2" dump packagename "$apk" | grep -Fx 'io.github.rdilipkumar.livesub.fork'
+          "$tools/apksigner" verify --print-certs "$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: ef84a011f74407951ae94e711e55009f92276e0894753e139677e3fed7777200'
+          python3 - "$apk" <<'PY'
+          import re, struct, sys, zipfile
+
+          registrars = {
+              'Lcom/google/mlkit/common/internal/CommonComponentRegistrar;',
+              'Lcom/google/mlkit/nl/translate/NaturalLanguageTranslateRegistrar;',
+              'Lcom/google/mlkit/nl/languageid/internal/LanguageIdRegistrar;',
+              'Lcom/google/mlkit/nl/languageid/bundled/internal/ThickLanguageIdRegistrar;',
+          }
+          found = set()
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              for name in apk.namelist():
+                  if not re.fullmatch(r'classes\d*\.dex', name):
+                      continue
+                  d = apk.read(name)
+                  def u(p):
+                      return struct.unpack_from('<I', d, p)[0]
+                  def leb(p):
+                      value = 0
+                      for i in range(5):
+                          b = d[p + i]
+                          value |= (b & 127) << (7 * i)
+                          if b < 128:
+                              return value, p + i + 1
+                      raise ValueError('Malformed DEX ULEB128')
+                  def string(i):
+                      _, p = leb(u(u(60) + 4 * i))
+                      return d[p:d.index(b'\0', p)].decode('utf-8', 'replace')
+                  for p in range(u(100), u(100) + 32 * u(96), 32):
+                      descriptor = string(u(u(68) + 4 * u(p)))
+                      offset = u(p + 24)
+                      if descriptor not in registrars or not offset:
+                          continue
+                      counts = []
+                      for _ in range(4):
+                          value, offset = leb(offset)
+                          counts.append(value)
+                      for _ in range(2 * sum(counts[:2])):
+                          _, offset = leb(offset)
+                      index = 0
+                      for _ in range(counts[2]):
+                          delta, offset = leb(offset)
+                          flags, offset = leb(offset)
+                          code, offset = leb(offset)
+                          index += delta
+                          if not flags & 1 or not code:
+                              continue
+                          method = u(92) + 8 * index
+                          proto = struct.unpack_from('<H', d, method + 2)[0]
+                          if string(u(method + 4)) == '<init>' and u(u(76) + 12 * proto + 8) == 0:
+                              found.add(descriptor)
+          for registrar in sorted(found):
+              print('Verified public no-arg constructor:', registrar)
+          missing = registrars - found
+          if missing:
+              raise SystemExit('Missing public no-arg constructors: ' + ', '.join(sorted(missing)))
+          PY
+          (cd dist && sha256sum ./*.apk > SHA256SUMS)
+
+      - name: Attach verified files to an unpublished draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/feature/russian-ui" --jq .object.sha)"
+          test "$head" = "$RELEASE_SHA"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$RELEASE_SHA" --jq .object.sha | grep -Fx "$RELEASE_SHA"
+          gh release create "$RELEASE_TAG" "dist/LiveSub-${RELEASE_TAG}.apk" dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+            --title "LiveSub Russian UI $RELEASE_TAG" \
+            --notes 'Signed Android APK for the Russian UI fork. Installs alongside upstream LiveSub.'
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '.isDraft and (.assets | length == 2)' | grep -Fx true
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,tagName,assets --jq '{url,isDraft,tagName,assets:[.assets[]|{name,size,url}]}'
