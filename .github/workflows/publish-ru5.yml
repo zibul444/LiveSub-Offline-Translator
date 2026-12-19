@@ -1,0 +1,68 @@
+name: Publish tested LiveSub ru.5 APK
+
+'on':
+  push:
+    branches:
+      - 'ci/publish-ru5'
+    paths:
+      - '.github/workflows/publish-ru5.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-livesub-ru5
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'zibul444/LiveSub-Offline-Translator' && github.ref == 'refs/heads/ci/publish-ru5'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify the tested APK and publish it unchanged
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          sha='3e42159a040eb6b52a4d5084c7386a9dea576eba'
+          tag='v1.3.3-ru.5'
+          original='LiveSub-main-3e42159-test.apk'
+          apk="LiveSub-${tag}.apk"
+          digest='57406ee2c5cccec1ae0a98dccdd33271f126d3be9050bc92642d1ae3714fc8bb'
+
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$sha"
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          gh release download mic-main-test-3e42159 --repo "$repo" --pattern "$original" --dir "$tmp"
+          printf '%s  %s\n' "$digest" "$tmp/$original" | sha256sum -c
+          mv "$tmp/$original" "$tmp/$apk"
+          printf '%s  ./%s\n' "$digest" "$apk" > "$tmp/SHA256SUMS"
+
+          tools="${ANDROID_HOME:?}/build-tools/36.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt2" ]]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" 'build-tools;36.0.0'
+          fi
+          "$tools/aapt2" dump packagename "$tmp/$apk" | grep -Fx 'io.github.rdilipkumar.livesub.fork'
+          "$tools/apksigner" verify --print-certs "$tmp/$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: ef84a011f74407951ae94e711e55009f92276e0894753e139677e3fed7777200'
+
+          gh api --method POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" --jq .object.sha | grep -Fx "$sha"
+          gh release create "$tag" "$tmp/$apk" "$tmp/SHA256SUMS" --verify-tag --draft --repo "$repo" \
+            --title "LiveSub Russian UI $tag" \
+            --notes 'LiveSub с русским интерфейсом. Приложение больше не закрывается при отказе Android запустить микрофонный сервис. В некоторых случаях режим «Спрашивать каждый раз» всё ещё может не запустить микрофон. APK обновляет предыдущую версию форка и не заменяет оригинальный LiveSub.'
+          gh release view "$tag" --repo "$repo" --json isDraft,assets \
+            --jq '.isDraft and ([.assets[].name] | sort == ["LiveSub-v1.3.3-ru.5.apk","SHA256SUMS"])' | grep -Fx true
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,tagName,url,assets \
+            --jq 'select((.isDraft|not) and (.isPrerelease|not) and .tagName == "v1.3.3-ru.5" and (.assets | length == 2)) | .url' \
+            | grep -Fx 'https://github.com/zibul444/LiveSub-Offline-Translator/releases/tag/v1.3.3-ru.5'
+          gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha | grep -Fx "$sha"
