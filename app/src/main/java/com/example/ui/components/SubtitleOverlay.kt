@@ -103,7 +103,9 @@ import com.example.overlay.SubtitleFrame
 import com.example.overlay.SubtitleLayout
 import com.example.overlay.SubtitlePager
 import com.example.overlay.SubtitleStyle
+import com.example.service.OverlayCaptureButtonAction
 import com.example.service.OverlayPausePhase
+import com.example.service.overlayCaptureButtonAction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -331,6 +333,7 @@ private fun OverlayHeader(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val captureAction = overlayCaptureButtonAction(isListening, pausePhase)
     val isPaused = pausePhase == OverlayPausePhase.PAUSED
     val isFinishing = pausePhase == OverlayPausePhase.FINISHING
     val status = when {
@@ -380,11 +383,19 @@ private fun OverlayHeader(
             onClick = onToggleLock
         )
         HeaderButton(
-            icon = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-            description = if (isPaused) uiText(R.string.ui_resume) else uiText(R.string.ui_pause),
+            icon = when (captureAction) {
+                OverlayCaptureButtonAction.START, OverlayCaptureButtonAction.RESUME -> Icons.Default.PlayArrow
+                else -> Icons.Default.Pause
+            },
+            description = when (captureAction) {
+                OverlayCaptureButtonAction.START -> uiText(R.string.ui_overlay_start_capture)
+                OverlayCaptureButtonAction.RESUME -> uiText(R.string.ui_resume)
+                OverlayCaptureButtonAction.WAIT -> uiText(R.string.ui_finishing_translation)
+                OverlayCaptureButtonAction.PAUSE -> uiText(R.string.ui_pause)
+            },
             tint = theme.textColor.copy(alpha = 0.7f),
             tag = "pause_subtitle_button",
-            enabled = isListening && !isFinishing,
+            enabled = captureAction != OverlayCaptureButtonAction.WAIT,
             onClick = onTogglePause
         )
         HeaderButton(
@@ -562,7 +573,7 @@ private fun SubtitleContent(
             !hasSubtitles -> PlaceholderText(
                 text = when {
                     keepReadable -> ""
-                    !isListening -> uiText(R.string.ui_press_start_in_livesub)
+                    !isListening -> uiText(R.string.ui_overlay_press_play_to_start)
                     else -> uiText(R.string.ui_listening)
                 },
                 style = translationStyle.copy(color = theme.textColor.copy(alpha = 0.55f), fontWeight = FontWeight.Medium),
