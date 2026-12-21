@@ -218,6 +218,9 @@
     <string name="ui_preferred_latency">"Preferred latency"</string>
     <string name="ui_preparing_model_directory">"Preparing model directory..."</string>
     <string name="ui_press_start_in_livesub">"Press Start in LiveSub"</string>
+    <string name="ui_overlay_start_capture">Start capture</string>
+    <string name="ui_overlay_press_play_to_start">Press Play to start capture</string>
+    <string name="ui_overlay_starting_microphone">Starting microphone…</string>
     <string name="ui_press_start_then_open_any_video_or">"Press Start, then open any video or game. Tap a line later to copy it."</string>
     <string name="ui_punctuation">"Punctuation"</string>
     <string name="ui_raises_soft_breathy_or_husky_speech_to">"Raises soft, breathy or husky speech to a normal level (up to +18 dB). Default: on"</string>
