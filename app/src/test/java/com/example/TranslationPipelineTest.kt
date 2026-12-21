@@ -10,6 +10,7 @@ import com.example.translate.translateWithFallback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -43,6 +44,42 @@ class TranslationPipelineTest {
     private fun TranslationResult.label() = "${if (isFinal) "F" else "P"}$utteranceId:$originalText"
 
     // ---- Translation queue ordering ----
+
+    @Test
+    fun pauseDrainsFinalEvenWhenADraftIsAlreadyTranslating() = runTest {
+        val draftStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val finishDraft = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val deliverFinal = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val emitted = mutableListOf<TranslationResult>()
+        val queue = TranslationQueue(
+            scope = queueScope(),
+            process = { request ->
+                if (!request.isFinal) {
+                    draftStarted.complete(Unit)
+                    finishDraft.await()
+                }
+                fakeResult(request)
+            },
+            emit = { result ->
+                if (result.isFinal) deliverFinal.await()
+                emitted += result
+            }
+        )
+        queue.submit(TranslationRequest("draft", isFinal = false, utteranceId = 1))
+        draftStarted.await()
+        queue.submit(TranslationRequest("final sentence", isFinal = true, utteranceId = 1))
+        var readyToRead = false
+        val pause = launch { queue.awaitIdle(); readyToRead = true }
+        runCurrent()
+        assertFalse(readyToRead)
+        finishDraft.complete(Unit)
+        runCurrent()
+        assertFalse(readyToRead)
+        deliverFinal.complete(Unit)
+        pause.join()
+        assertEquals(listOf("F1:final sentence"), emitted.map { it.label() })
+        assertTrue(readyToRead)
+    }
 
     @Test
     fun aCancelledTranslationTaskDoesNotStopTheQueue() = runTest {
