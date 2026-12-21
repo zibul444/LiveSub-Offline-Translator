@@ -102,6 +102,7 @@ import com.example.overlay.SubtitleFrame
 import com.example.overlay.SubtitleLayout
 import com.example.overlay.SubtitlePager
 import com.example.overlay.SubtitleStyle
+import com.example.service.OverlayPausePhase
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -119,10 +120,12 @@ import kotlinx.coroutines.launch
  * Window position and size are owned by the service; this composable reports gestures.
  */
 @Composable
-fun SubtitleOverlay(
+internal fun SubtitleOverlay(
     subtitles: Flow<OverlaySubtitle>,
     partialText: String,
     isListening: Boolean,
+    pausePhase: OverlayPausePhase,
+    onTogglePause: () -> Unit,
     settings: OverlaySettings,
     onSettingsChanged: (OverlaySettings) -> Unit,
     onClose: () -> Unit,
@@ -210,11 +213,11 @@ fun SubtitleOverlay(
                 OverlayHeader(
                     theme = theme,
                     isListening = isListening,
-                    isPaused = settings.isPaused,
+                    pausePhase = pausePhase,
                     isLocked = isLocked,
                     isSettingsOpen = showSettings,
                     onToggleLock = { onSettingsChanged(settings.copy(isLocked = !isLocked)) },
-                    onTogglePause = { onSettingsChanged(settings.copy(isPaused = !settings.isPaused)) },
+                    onTogglePause = onTogglePause,
                     onToggleSettings = { showSettings = !showSettings },
                     onClose = onClose,
                     modifier = Modifier
@@ -237,6 +240,7 @@ fun SubtitleOverlay(
                 subtitles = subtitles,
                 partialText = partialText,
                 isListening = isListening,
+                pausePhase = pausePhase,
                 settings = settings,
                 lineCount = lineCount,
                 modifier = Modifier.padding(
@@ -317,7 +321,7 @@ fun SubtitleOverlay(
 private fun OverlayHeader(
     theme: OverlayTheme,
     isListening: Boolean,
-    isPaused: Boolean,
+    pausePhase: OverlayPausePhase,
     isLocked: Boolean,
     isSettingsOpen: Boolean,
     onToggleLock: () -> Unit,
@@ -326,14 +330,17 @@ private fun OverlayHeader(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isPaused = pausePhase == OverlayPausePhase.PAUSED
+    val isFinishing = pausePhase == OverlayPausePhase.FINISHING
     val status = when {
+        isFinishing -> uiText(R.string.ui_finishing_translation)
         !isListening -> uiText(R.string.ui_not_listening)
         isPaused -> uiText(R.string.ui_paused)
         else -> uiText(R.string.ui_live)
     }
     val statusColor = when {
         !isListening -> theme.textColor.copy(alpha = 0.35f)
-        isPaused -> Color(0xFFF59E0B)
+        isPaused || isFinishing -> Color(0xFFF59E0B)
         else -> Color(0xFF22C55E)
     }
     Row(
@@ -376,6 +383,7 @@ private fun OverlayHeader(
             description = if (isPaused) uiText(R.string.ui_resume) else uiText(R.string.ui_pause),
             tint = theme.textColor.copy(alpha = 0.7f),
             tag = "pause_subtitle_button",
+            enabled = isListening && !isFinishing,
             onClick = onTogglePause
         )
         HeaderButton(
@@ -401,9 +409,10 @@ private fun HeaderButton(
     description: String,
     tint: Color,
     tag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(32.dp).testTag(tag)) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(32.dp).testTag(tag)) {
         Icon(imageVector = icon, contentDescription = description, tint = tint, modifier = Modifier.size(17.dp))
     }
 }
@@ -417,6 +426,7 @@ private fun SubtitleContent(
     subtitles: Flow<OverlaySubtitle>,
     partialText: String,
     isListening: Boolean,
+    pausePhase: OverlayPausePhase,
     settings: OverlaySettings,
     lineCount: Int,
     modifier: Modifier = Modifier
@@ -491,8 +501,10 @@ private fun SubtitleContent(
     }
 
     // Keep the text fully visible for the linger time after speech, then fade out
-    LaunchedEffect(settings.lingerTimeSeconds, lastSpeechTimestamp) {
-        if (settings.lingerTimeSeconds > 0.05f) {
+    val keepReadable = pausePhase != OverlayPausePhase.LIVE
+    LaunchedEffect(settings.lingerTimeSeconds, lastSpeechTimestamp, keepReadable) {
+        subtitleAlpha.snapTo(1f)
+        if (!keepReadable && settings.lingerTimeSeconds > 0.05f) {
             delay((settings.lingerTimeSeconds * 1000L).toLong())
             subtitleAlpha.animateTo(0f, animationSpec = tween(durationMillis = 400))
         } else {
@@ -515,7 +527,7 @@ private fun SubtitleContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = subtitleAlpha.value }
+            .graphicsLayer { alpha = if (keepReadable) 1f else subtitleAlpha.value }
     ) {
         if (settings.showOriginal) {
             val original = if (partialText.isNotBlank()) "$partialText …" else latestOriginal
@@ -546,9 +558,9 @@ private fun SubtitleContent(
             textDirection = TextDirection.Content
         )
         when {
-            settings.isPaused -> PlaceholderText(uiText(R.string.ui_paused), translationStyle, lineHeight, lineCount)
             !hasSubtitles -> PlaceholderText(
                 text = when {
+                    keepReadable -> ""
                     !isListening -> uiText(R.string.ui_press_start_in_livesub)
                     else -> uiText(R.string.ui_listening)
                 },
@@ -556,13 +568,14 @@ private fun SubtitleContent(
                 lineHeight = lineHeight,
                 lineCount = lineCount
             )
-            settings.style == SubtitleStyle.ROLL_UP -> RollUpSubtitles(
+            keepReadable || settings.style == SubtitleStyle.ROLL_UP -> RollUpSubtitles(
                 lines = rollLines,
                 visibleLines = lineCount,
                 lineHeight = lineHeight,
                 style = translationStyle,
                 textColor = theme.textColor,
                 onUserScroll = { markSpeech() },
+                autoResync = !keepReadable,
                 modifier = Modifier.testTag("floating_translated_subtitle_text")
             )
             settings.style == SubtitleStyle.MOVIE -> MovieSubtitleText(
@@ -881,6 +894,7 @@ private fun RollUpSubtitles(
     style: TextStyle,
     textColor: Color,
     onUserScroll: () -> Unit,
+    autoResync: Boolean,
     modifier: Modifier = Modifier
 ) {
     val boxHeight = with(LocalDensity.current) { lineHeight.toDp() } * visibleLines
@@ -905,8 +919,8 @@ private fun RollUpSubtitles(
         }.collect { settledAtBottom -> if (settledAtBottom) following = true }
     }
     // Back to live after 8 s without touching
-    LaunchedEffect(following, isDragging) {
-        if (!following && !isDragging) {
+    LaunchedEffect(following, isDragging, autoResync) {
+        if (autoResync && !following && !isDragging) {
             delay(ROLL_UP_RESYNC_MS)
             following = true
         }

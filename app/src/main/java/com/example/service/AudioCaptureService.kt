@@ -52,6 +52,8 @@ class AudioCaptureService : Service() {
     private val TAG = "AudioCaptureService"
     private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var captureJob: Job? = null
+    private var overlayPauseJob: Job? = null
+    private val recordingStartLock = Any()
     // Counts captures, so a stop requested for an earlier capture never ends a newer one
     @Volatile private var captureGeneration = 0
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -80,6 +82,7 @@ class AudioCaptureService : Service() {
         const val ACTION_START_INTERNAL_CAPTURE = "com.example.action.START_INTERNAL_CAPTURE"
         const val ACTION_START_MIC_CAPTURE = "com.example.action.START_MIC_CAPTURE"
         const val ACTION_STOP_CAPTURE = "com.example.action.STOP_CAPTURE"
+        const val ACTION_TOGGLE_OVERLAY_PAUSE = "com.example.action.TOGGLE_OVERLAY_PAUSE"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_MEDIA_PROJECTION_DATA = "extra_media_projection_data"
@@ -92,10 +95,14 @@ class AudioCaptureService : Service() {
         // the audio captured before Stop (beyond that the rest is skipped)
         private const val AUDIO_THREAD_END_WAIT_MS = 3_000L
         private const val DRAIN_WAIT_MS = 5_000L
+        private const val PAUSE_TRANSLATION_WAIT_MS = 30_000L
 
         // Global state for UI to observe
         private val _isServiceRunning = MutableStateFlow(false)
         val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
+
+        private val _overlayPausePhase = MutableStateFlow(OverlayPausePhase.LIVE)
+        internal val overlayPausePhase: StateFlow<OverlayPausePhase> = _overlayPausePhase.asStateFlow()
 
         private val _liveAudioDb = MutableStateFlow(0f)
         val liveAudioDb: StateFlow<Float> = _liveAudioDb.asStateFlow()
@@ -207,6 +214,10 @@ class AudioCaptureService : Service() {
                                     }
                                 }
                             }
+                            is com.example.asr.AsrUtteranceEvent.ForwardingBarrier -> {
+                                delayedPartial?.cancel()
+                                event.reached.complete(Unit)
+                            }
                             is com.example.asr.AsrUtteranceEvent.Final -> {
                                 if (delayedPartialId <= event.utteranceId) delayedPartial?.cancel()
                                 if (SpeechValidator.isGenuineSpeech(event.text) && speechEngine.isConfirmedAsrEvent(event.text)) {
@@ -296,6 +307,10 @@ class AudioCaptureService : Service() {
         }
 
         when (action) {
+            ACTION_TOGGLE_OVERLAY_PAUSE -> {
+                toggleOverlayPause()
+                return START_NOT_STICKY
+            }
             ACTION_STOP_CAPTURE -> {
                 Log.d(TAG, "Stop capture requested via intent")
                 stopCapture()
@@ -303,6 +318,7 @@ class AudioCaptureService : Service() {
             }
 
             ACTION_START_INTERNAL_CAPTURE -> {
+                if (_overlayPausePhase.value != OverlayPausePhase.LIVE) return START_STICKY
                 // Android 14 requirement: Promote to foreground service of type MEDIA_PROJECTION FIRST
                 startForegroundWithMediaProjection()
                 if (isCapturing) {
@@ -369,6 +385,7 @@ class AudioCaptureService : Service() {
             }
 
             ACTION_START_MIC_CAPTURE -> {
+                if (_overlayPausePhase.value != OverlayPausePhase.LIVE) return START_STICKY
                 // BUG 6 FIX: Use FOREGROUND_SERVICE_TYPE_MICROPHONE for mic capture,
                 // NOT FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION (throws SecurityException on Android 14+)
                 try {
@@ -392,6 +409,49 @@ class AudioCaptureService : Service() {
         }
 
         return START_STICKY
+    }
+
+    // Pause stops AudioRecord but retains this foreground capture session and any playback
+    // consent already granted for it. Stop still tears down the projection and closes the overlay.
+    private fun toggleOverlayPause() {
+        when (_overlayPausePhase.value) {
+            OverlayPausePhase.FINISHING -> Unit
+            OverlayPausePhase.PAUSED -> {
+                if (!_isServiceRunning.value) return
+                _overlayPausePhase.value = OverlayPausePhase.LIVE
+                acquireWakeLock()
+                val projection = mediaProjection
+                if (projection != null) startInternalPlaybackCaptureWithProjection(projection)
+                else startMicrophoneCapture()
+            }
+            OverlayPausePhase.LIVE -> {
+                val job = captureJob ?: return
+                val record = audioRecord ?: return
+                if (!isCapturing) return
+                _overlayPausePhase.value = OverlayPausePhase.FINISHING
+                synchronized(recordingStartLock) {
+                    isCapturing = false
+                    runCatching { record.stop() }
+                }
+                job.cancel()
+                _liveAudioDb.value = 0f
+                overlayPauseJob = serviceScope.launch(Dispatchers.Main.immediate) {
+                    // Join the same PCM drain and recognizer flush that Stop uses.
+                    job.join()
+                    if (record.state != AudioRecord.STATE_UNINITIALIZED) runCatching { record.release() }
+                    captureJob = null
+                    audioRecord = null
+                    val complete = withTimeoutOrNull(PAUSE_TRANSLATION_WAIT_MS) {
+                        getSpeechEngine(this@AudioCaptureService).awaitUtteranceForwarding()
+                        true
+                    }
+                    if (complete == true) getTranslatorEngine(this@AudioCaptureService).awaitIdle()
+                    else Log.w(TAG, "Pause: timed out waiting for the recognizer forwarding queue")
+                    releaseWakeLock()
+                    _overlayPausePhase.value = OverlayPausePhase.PAUSED
+                }
+            }
+        }
     }
 
     private fun startForegroundWithMediaProjection() {
@@ -475,15 +535,17 @@ class AudioCaptureService : Service() {
         }
 
         try {
-            val callback = object : MediaProjection.Callback() {
-                override fun onStop() {
-                    super.onStop()
-                    Log.w(TAG, "MediaProjection session terminated by user or system")
-                    stopCapture()
+            if (projectionCallback == null) {
+                val callback = object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        super.onStop()
+                        Log.w(TAG, "MediaProjection session terminated by user or system")
+                        stopCapture()
+                    }
                 }
+                projection.registerCallback(callback, mainHandler)
+                projectionCallback = callback
             }
-            projectionCallback = callback
-            projection.registerCallback(callback, null)
 
             // Setup AudioPlaybackCaptureConfiguration with USAGE_MEDIA, USAGE_GAME, USAGE_UNKNOWN
             val captureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
@@ -687,7 +749,9 @@ class AudioCaptureService : Service() {
                 } catch (_: Exception) {}
                 audioRecord = null
                 isCapturing = false
-                mainHandler.post { if (captureGeneration == generation) stopCapture() }
+                mainHandler.post {
+                    if (captureGeneration == generation && _overlayPausePhase.value == OverlayPausePhase.LIVE) stopCapture()
+                }
                 return@launch
             }
             _serviceErrorMessage.value = null
@@ -752,7 +816,10 @@ class AudioCaptureService : Service() {
                 var statPeak = 0f
                 var statClipped = 0
                 try {
-                    record.startRecording()
+                    synchronized(recordingStartLock) {
+                        if (!isCapturing || captureGeneration != generation) return@thread
+                        record.startRecording()
+                    }
                     Log.i(TAG, "Audio capture loop started successfully on dedicated thread with initialized ASR engine")
 
                     while (isCapturing && isActive) {
@@ -771,6 +838,7 @@ class AudioCaptureService : Service() {
                             }
                             break
                         }
+                        if (!isCapturing || captureGeneration != generation) break
                         if (readShorts > 0) {
                             // Downmix stereo to mono floats, then resample to 16 kHz with anti-aliasing
                             val floatSamples = resampler.process(
@@ -966,6 +1034,9 @@ class AudioCaptureService : Service() {
     }
 
     private fun stopCapture(calledFromDestroy: Boolean = false) {
+        overlayPauseJob?.cancel()
+        overlayPauseJob = null
+        _overlayPausePhase.value = OverlayPausePhase.LIVE
         isCapturing = false
         captureJob?.cancel()
         captureJob = null

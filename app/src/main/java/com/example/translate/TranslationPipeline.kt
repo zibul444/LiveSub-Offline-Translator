@@ -2,6 +2,7 @@ package com.example.translate
 
 import com.example.text.WritingSystem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -55,6 +56,8 @@ class TranslationQueue(
     private val pendingFinals = ArrayDeque<TranslationRequest>()
     private var pendingPartial: TranslationRequest? = null
     private var highestFinalId = Long.MIN_VALUE
+    private var processing = false
+    private val idleWaiters = mutableSetOf<CompletableDeferred<Unit>>()
     private val wakeUp = Channel<Unit>(Channel.CONFLATED)
 
     /** Partials skipped because a newer partial or a final replaced them. */
@@ -106,8 +109,28 @@ class TranslationQueue(
         wakeUp.trySend(Unit)
     }
 
-    private fun next(): TranslationRequest? = synchronized(lock) {
-        pendingFinals.removeFirstOrNull() ?: pendingPartial.also { pendingPartial = null }
+    /** Waits for queued requests and any result already being processed/emitted. */
+    internal suspend fun awaitIdle() {
+        val waiter = synchronized(lock) {
+            if (!processing && pendingFinals.isEmpty() && pendingPartial == null) null
+            else CompletableDeferred<Unit>().also { idleWaiters.add(it) }
+        } ?: return
+        try {
+            waiter.await()
+        } finally {
+            synchronized(lock) { idleWaiters.remove(waiter) }
+        }
+    }
+
+    private fun next(): TranslationRequest? {
+        val (request, completedWaiters) = synchronized(lock) {
+            val request = pendingFinals.removeFirstOrNull() ?: pendingPartial.also { pendingPartial = null }
+            processing = request != null
+            val completedWaiters = if (request == null) idleWaiters.toList().also { idleWaiters.clear() } else emptyList()
+            request to completedWaiters
+        }
+        completedWaiters.forEach { it.complete(Unit) }
+        return request
     }
 
     private fun isSuperseded(partial: TranslationRequest): Boolean = synchronized(lock) {

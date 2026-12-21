@@ -496,6 +496,8 @@ class LocalTranslatorEngine(private val context: Context) {
         translationQueue.submit(TranslationRequest(trimmed, isFinal, utteranceId, languageHint))
     }
 
+    internal suspend fun awaitIdle() = translationQueue.awaitIdle()
+
     /**
      * Identifies the language of [text] with ML Kit Language ID, choosing only among languages
      * that can be translated. Returns the best of those whose confidence reaches

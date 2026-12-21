@@ -23,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,7 @@ import org.vosk.Model as VoskNativeModel
 import org.vosk.Recognizer as VoskNativeRecognizer
 
 sealed class AsrUtteranceEvent {
+    internal data class ForwardingBarrier(val reached: CompletableDeferred<Unit>) : AsrUtteranceEvent()
     // language: the language a whole-phrase model heard (null for streaming models), so drafts
     // are translated from the right language too, not guessed from the text
     data class Partial(val text: String, val utteranceId: Long = 0L, val timestamp: Long = System.currentTimeMillis(), val language: String? = null) : AsrUtteranceEvent()
@@ -264,6 +266,13 @@ class SpeechRecognizerEngine(
                 _utteranceFlow.emit(event)
             }
         }
+    }
+
+    // Ordered behind the final events emitted by flushCurrentSegment().
+    internal suspend fun awaitUtteranceForwarding() {
+        val reached = CompletableDeferred<Unit>()
+        utteranceEvents.send(AsrUtteranceEvent.ForwardingBarrier(reached))
+        reached.await()
     }
 
     /** Called by the capture service right before it starts feeding audio. */

@@ -203,7 +203,6 @@ class FloatingSubtitleService : Service() {
 
     private fun showOverlay() {
         if (overlayRootView != null) return
-        if (_currentSettings.value.isPaused) _currentSettings.value = _currentSettings.value.copy(isPaused = false)
 
         val wm = windowManager ?: return
 
@@ -252,6 +251,7 @@ class FloatingSubtitleService : Service() {
             val partialText by floatingPartialText.collectAsStateWithLifecycle()
             val settings by currentSettings.collectAsStateWithLifecycle()
             val isListening by AudioCaptureService.isServiceRunning.collectAsStateWithLifecycle()
+            val pausePhase by AudioCaptureService.overlayPausePhase.collectAsStateWithLifecycle()
 
             val localeRevision by UiLocale.revision.collectAsStateWithLifecycle()
             CompositionLocalProvider(LocalOverlayLocaleRevision provides localeRevision) {
@@ -259,6 +259,12 @@ class FloatingSubtitleService : Service() {
                     subtitles = subtitleFlow,
                     partialText = partialText,
                     isListening = isListening,
+                    pausePhase = pausePhase,
+                    onTogglePause = {
+                        startService(Intent(this@FloatingSubtitleService, AudioCaptureService::class.java).apply {
+                            action = AudioCaptureService.ACTION_TOGGLE_OVERLAY_PAUSE
+                        })
+                    },
                     settings = settings,
                     onSettingsChanged = { newSettings ->
                         updateSettings(newSettings)
@@ -391,8 +397,7 @@ class FloatingSubtitleService : Service() {
         translationCollectJob = serviceScope.launch(Dispatchers.Main.immediate) {
             translator.translationFlow.collect { result ->
                 // Status messages (pack missing, detecting language, failed) are for the app, not subtitles
-                if (!_currentSettings.value.isPaused &&
-                    result.status.isTranslation &&
+                if (result.status.isTranslation &&
                     SpeechValidator.isGenuineSpeech(result.originalText) &&
                     SpeechValidator.isGenuineSpeech(result.translatedText) &&
                     subtitleOrderGate.accept(result)
@@ -405,9 +410,7 @@ class FloatingSubtitleService : Service() {
         partialCollectJob?.cancel()
         partialCollectJob = serviceScope.launch(Dispatchers.Main.immediate) {
             speech.partialTextFlow.collect { partial ->
-                if (!_currentSettings.value.isPaused) {
-                    _floatingPartialText.value = if (SpeechValidator.isGenuineSpeech(partial)) partial else ""
-                }
+                _floatingPartialText.value = if (SpeechValidator.isGenuineSpeech(partial)) partial else ""
             }
         }
     }
