@@ -9,6 +9,9 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
 import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import android.widget.Toast
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -30,10 +33,15 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.example.R
 import com.example.asr.SpeechValidator
 import com.example.data.SettingsRepository
 import com.example.i18n.UiLocale
+import com.example.i18n.uiText
 import com.example.service.AudioCaptureService
+import com.example.service.MediaProjectionTrampolineActivity
+import com.example.service.OverlayCaptureButtonAction
+import com.example.service.overlayCaptureButtonAction
 import com.example.translate.SubtitleOrderGate
 import com.example.ui.components.SubtitleOverlay
 import kotlinx.coroutines.CoroutineScope
@@ -95,6 +103,7 @@ class FloatingSubtitleService : Service() {
     // preventing multiple settings collectors from accumulating on each showOverlay() call.
     private var settingsCollectJob: Job? = null
     private var modeCollectJob: Job? = null
+    private var lastCapturePromptLaunch = -1_000L
 
     // Only results for the same or a newer utterance are shown, and a partial never
     // replaces the final of the same utterance (late partial translations are ignored).
@@ -201,6 +210,35 @@ class FloatingSubtitleService : Service() {
         }
     }
 
+    private fun onCaptureButtonPressed() {
+        when (overlayCaptureButtonAction(
+            AudioCaptureService.isServiceRunning.value,
+            AudioCaptureService.overlayPausePhase.value,
+        )) {
+            OverlayCaptureButtonAction.WAIT -> Unit
+            OverlayCaptureButtonAction.PAUSE, OverlayCaptureButtonAction.RESUME -> {
+                startService(Intent(this, AudioCaptureService::class.java).apply {
+                    action = AudioCaptureService.ACTION_TOGGLE_OVERLAY_PAUSE
+                })
+            }
+            OverlayCaptureButtonAction.START -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCapturePromptLaunch < 1_000L) return
+                lastCapturePromptLaunch = now
+                val request = Intent(this, MediaProjectionTrampolineActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MediaProjectionTrampolineActivity.EXTRA_FROM_OVERLAY, true)
+                }
+                try {
+                    startActivity(request)
+                } catch (e: RuntimeException) {
+                    Log.w("FloatingSubtitleService", "Could not open the capture prompt", e)
+                    Toast.makeText(this, uiText(R.string.ui_capture_error), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun showOverlay() {
         if (overlayRootView != null) return
 
@@ -260,11 +298,7 @@ class FloatingSubtitleService : Service() {
                     partialText = partialText,
                     isListening = isListening,
                     pausePhase = pausePhase,
-                    onTogglePause = {
-                        startService(Intent(this@FloatingSubtitleService, AudioCaptureService::class.java).apply {
-                            action = AudioCaptureService.ACTION_TOGGLE_OVERLAY_PAUSE
-                        })
-                    },
+                    onTogglePause = ::onCaptureButtonPressed,
                     settings = settings,
                     onSettingsChanged = { newSettings ->
                         updateSettings(newSettings)

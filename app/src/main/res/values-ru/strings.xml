@@ -218,6 +218,9 @@
     <string name="ui_preferred_latency">"Задержка субтитров"</string>
     <string name="ui_preparing_model_directory">"Подготовка папки модели…"</string>
     <string name="ui_press_start_in_livesub">"Запустите субтитры в LiveSub"</string>
+    <string name="ui_overlay_start_capture">Начать захват</string>
+    <string name="ui_overlay_press_play_to_start">Нажмите «Плей», чтобы начать захват</string>
+    <string name="ui_overlay_starting_microphone">Подключаю микрофон…</string>
     <string name="ui_press_start_then_open_any_video_or">"Нажмите «Запустить субтитры», затем откройте видео или игру. Чтобы скопировать строку, нажмите на неё."</string>
     <string name="ui_punctuation">"Пунктуация"</string>
     <string name="ui_raises_soft_breathy_or_husky_speech_to">"Повышает громкость тихой речи до обычного уровня (до +18 дБ). По умолчанию: включено."</string>

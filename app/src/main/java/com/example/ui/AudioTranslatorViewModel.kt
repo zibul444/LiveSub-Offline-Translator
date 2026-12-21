@@ -135,7 +135,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     val isFloatingOverlayActive: StateFlow<Boolean> = com.example.overlay.FloatingSubtitleService.isOverlayActive
 
     // Capture mode toggle (Internal Media vs Microphone)
-    private val _isMicMode = MutableStateFlow(false)
+    private val _isMicMode = MutableStateFlow(com.example.service.CaptureInputPreference.usesMicrophone(context))
     val isMicMode: StateFlow<Boolean> = _isMicMode.asStateFlow()
 
     // In-app error banner
@@ -248,6 +248,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     fun toggleMicMode(enabled: Boolean) {
         if (!isCapturing.value) {
             _isMicMode.value = enabled
+            com.example.service.CaptureInputPreference.save(context, enabled)
         }
     }
 
