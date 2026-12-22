@@ -6,7 +6,7 @@ Live subtitles for anything playing on your Android phone. LiveSub listens to a 
 
 Speech recognition and translation run on the phone. Audio and text are not sent to a server.
 
-[![Russian UI release](https://img.shields.io/github/v/release/zibul444/LiveSub-Offline-Translator?include_prereleases=true&filter=v%2A-ru.%2A&label=Russian%20UI%20release)](https://github.com/zibul444/LiveSub-Offline-Translator/releases?q=ru.&expanded=true)
+[![Russian UI release](https://img.shields.io/github/v/release/zibul444/LiveSub-Offline-Translator?label=Russian%20UI%20release)](https://github.com/zibul444/LiveSub-Offline-Translator/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/R-Dilipkumar/LiveSub-Offline-Translator?style=social)](https://github.com/R-Dilipkumar/LiveSub-Offline-Translator/stargazers)
 [![Android 10+](https://img.shields.io/badge/Android-10%2B-brightgreen.svg)](https://developer.android.com)
@@ -32,7 +32,7 @@ If LiveSub is useful to you, please give it a ⭐ — it helps others find it.
 
 ## Download
 
-When published, the Russian UI APK will be available in the fork's [Russian UI releases](https://github.com/zibul444/LiveSub-Offline-Translator/releases?q=ru.&expanded=true). The badge tracks published releases tagged `v*-ru.*` (for example, `v1.3.3-ru.1`), not upstream releases. After downloading an APK, open it on your phone and allow installation from that source.
+When published, the Russian UI APK will be available in the fork's [Russian UI releases](https://github.com/zibul444/LiveSub-Offline-Translator/releases?q=ru.&expanded=true). The badge tracks the fork's latest published GitHub release, not upstream releases. After downloading an APK, open it on your phone and allow installation from that source.
 
 Test builds are signed with a debug key, so Android may warn that the developer is unknown.
 
